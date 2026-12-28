@@ -1,141 +1,96 @@
 import streamlit as st
 import pandas as pd
 import plotly.graph_objects as go
-from aave_ai.forex_data import get_forex_history, normalize_pair
-from aave_ai.forex_model import HORIZONS, train_predict, timeframe_trends
-from aave_ai.news import get_forex_news, get_economic_calendar
-
-st.set_page_config(page_title="AAVE Intelligence | FX",page_icon="🧠",layout="wide")
-st.title("🧠 AAVE Intelligence | Forex")
-st.caption("Motor experimental de análise multimodal • Paper trading • Sem execução de ordens reais")
-
+from aave_ai.forex_data import get_forex_history,normalize_pair
+from aave_ai.forex_model import HORIZONS,train_predict,timeframe_trends,make_trade_plan
+from aave_ai.news import get_forex_news,get_economic_calendar
+st.set_page_config(page_title="AAVE Intelligence | Forex",page_icon="🧠",layout="wide")
+st.title("AAVE Intelligence | Forex")
+st.caption("Radar automático de pares, IA multimodelo, notícias, níveis condicionais e paper trading. Sem ordens reais.")
+DEFAULT=["EUR/USD","GBP/USD","USD/JPY","USD/CHF","AUD/USD","USD/CAD","NZD/USD"]
 with st.sidebar:
-    st.header("Universo de mercado")
-    pairs_text=st.text_input("Pares (separados por vírgula)","EUR/USD, GBP/USD, USD/JPY")
-    pairs=[]
-    for p in pairs_text.split(","):
-        try: pairs.append(normalize_pair(p))
-        except Exception: pass
-    pairs=list(dict.fromkeys(pairs))
-    if not pairs: pairs=["EUR/USD"]
-    pair=st.selectbox("Par principal",pairs)
-    period=st.selectbox("Histórico",["730d","365d","180d"],index=0)
-    refresh=st.button("Atualizar fontes",use_container_width=True)
-    st.caption("Cotações históricas indicativas: Yahoo Finance. Notícias/calendário: Finnhub com chave opcional.")
-    st.caption("Configure FINNHUB_API_KEY em Streamlit → App settings → Secrets.")
-
+ st.header("Configuração")
+ custom=st.text_input("Pares personalizados",", ".join(DEFAULT)); pairs=[]
+ for p in custom.split(","):
+  try: pairs.append(normalize_pair(p))
+  except Exception: pass
+ pairs=list(dict.fromkeys(pairs)) or DEFAULT
+ pair=st.selectbox("Análise detalhada",pairs); period=st.selectbox("Histórico",["730d","365d","180d"])
+ threshold=st.slider("Confiança mínima",.55,.85,.66,.01); refresh=st.button("Atualizar tudo",use_container_width=True)
+ st.caption("Cotações indicativas: Yahoo Finance. Notícias/calendário: Finnhub com chave opcional.")
+ st.caption("Configure FINNHUB_API_KEY em Streamlit Secrets.")
 @st.cache_data(ttl=300,show_spinner=False)
-def market(pair,period): return get_forex_history(pair,period=period,interval="1h")
+def market(p,per): return get_forex_history(p,period=per,interval="1h")
 @st.cache_data(ttl=900,show_spinner=False)
-def news_data(): return get_forex_news()
+def news(): return get_forex_news()
 @st.cache_data(ttl=1800,show_spinner=False)
-def calendar_data(): return get_economic_calendar()
-if refresh:
-    market.clear(); news_data.clear(); calendar_data.clear()
-
+def calendar(): return get_economic_calendar()
+if refresh: market.clear(); news.clear(); calendar.clear()
 if "paper_book" not in st.session_state: st.session_state.paper_book=[]
-if "paper_last_candle" not in st.session_state: st.session_state.paper_last_candle={}
-
-tab1,tab2,tab3,tab4=st.tabs(["Painel de mercado","Notícias e eventos","Paper trading","Metodologia e qualidade"])
-try:
-    with st.spinner("Coletando cotações e calculando modelos..."):
-        raw=market(pair,period)
-    if len(raw)<250: st.error("Dados insuficientes para análise."); st.stop()
-    last=raw.iloc[-1]
-    with tab1:
-        st.subheader(pair)
-        a,b,c,d=st.columns(4)
-        a.metric("Último preço",f"{last.close:.5f}")
-        b.metric("Variação 24h",f"{(last.close/raw.close.iloc[-25]-1)*100:+.2f}%")
-        c.metric("Candles",f"{len(raw):,}")
-        d.metric("Última atualização",last.time.strftime("%d/%m %H:%M UTC"))
-        fig=go.Figure(go.Candlestick(x=raw.time,open=raw.open,high=raw.high,low=raw.low,close=raw.close,name=pair))
-        fig.update_layout(height=420,xaxis_rangeslider_visible=False,template="plotly_dark")
-        st.plotly_chart(fig,use_container_width=True)
-        st.subheader("Confluência multi-timeframe")
-        trends=timeframe_trends(raw)
-        cols=st.columns(4)
-        for col,(tf,value) in zip(cols,trends.items()): col.metric(tf,value)
-        st.subheader("Ensemble de modelos")
-        results={}
-        cols=st.columns(4)
-        for col,(label,hours) in zip(cols,HORIZONS.items()):
-            try:
-                result=train_predict(raw,hours); results[label]=result
-                col.metric(f"Prob. alta · {label}",f"{result['prob_up']*100:.1f}%")
-                col.metric("Prob. baixa",f"{result['prob_down']*100:.1f}%")
-                col.caption(f"Teste: {result['metrics']['test_samples']} | Brier: {result['metrics']['brier']:.3f}")
-            except Exception as e: col.warning(f"{label}: {e}")
-        st.subheader("Leitura operacional")
-        r=results.get("24h")
-        if r:
-            aligned=sum(1 for v in trends.values() if v=="ALTA") if r["prob_up"]>=.5 else sum(1 for v in trends.values() if v=="BAIXA")
-            confidence=max(r["prob_up"],r["prob_down"])
-            if confidence>=.65 and aligned>=2:
-                st.success(f"Viés { 'COMPRA' if r['prob_up']>=.5 else 'VENDA' } com confluência parcial ({aligned}/4 períodos). Isso ainda é sinal experimental, não ordem.")
-            else: st.info("SEM OPERAÇÃO: confiança/confluência insuficiente. Aguardar confirmação.")
-            st.write("Principais variáveis do modelo:")
-            st.bar_chart(r["features"])
-        else: st.info("Sem previsão válida para 24h.")
-    with tab2:
-        st.subheader("Notícias Forex")
-        n,notice=news_data(); st.caption(notice)
-        if n.empty: st.info("Notícias indisponíveis. Configure a chave Finnhub gratuita para ativar.")
-        else:
-            mean=float(n.sentiment.mean())
-            st.metric("Sentimento médio lexical das notícias",f"{mean:+.3f}")
-            st.dataframe(n[["published","source","headline","sentiment","url"]].head(30),use_container_width=True,hide_index=True)
-        st.subheader("Calendário econômico — próximos 7 dias")
-        cal,cal_note=calendar_data(); st.caption(cal_note)
-        if cal.empty: st.info("Calendário indisponível sem chave Finnhub ou quando a API não retornar eventos.")
-        else: st.dataframe(cal,use_container_width=True,hide_index=True)
-    with tab3:
-        st.subheader("Simulador automático (paper trading)")
-        st.write("Sinais avaliados no fechamento de cada candle carregado. Posições simuladas usam ATR para stop e alvo 2R.")
-        enabled=st.toggle("Ativar geração de novas posições simuladas",value=True)
-        threshold=st.slider("Probabilidade mínima",0.55,0.85,0.68,0.01)
-        r=results.get("24h")
-        key=f"{pair}:{last.time.isoformat()}"
-        open_trade=any(t["pair"]==pair and t["status"]=="ABERTA" for t in st.session_state.paper_book)
-        if enabled and r and st.session_state.paper_last_candle.get(pair)!=key and not open_trade:
-            direction="COMPRA" if r["prob_up"]>=threshold else ("VENDA" if r["prob_down"]>=threshold else None)
-            if direction:
-                entry=float(last.close); risk=max(float(r["atr"])*1.5,entry*.0008)
-                st.session_state.paper_book.insert(0,{"pair":pair,"lado":direction,"entrada":entry,
-                    "stop":entry-risk if direction=="COMPRA" else entry+risk,
-                    "alvo":entry+2*risk if direction=="COMPRA" else entry-2*risk,
-                    "probabilidade":max(r["prob_up"],r["prob_down"]),"abertura_utc":last.time.isoformat(),"status":"ABERTA"})
-            st.session_state.paper_last_candle[pair]=key
-        for t in st.session_state.paper_book:
-            if t["pair"]!=pair or t["status"]!="ABERTA": continue
-            px=float(last.close)
-            stop_hit=px<=t["stop"] if t["lado"]=="COMPRA" else px>=t["stop"]
-            target_hit=px>=t["alvo"] if t["lado"]=="COMPRA" else px<=t["alvo"]
-            if stop_hit or target_hit:
-                t["status"]="STOP SIMULADO" if stop_hit else "ALVO SIMULADO"; t["saida"]=px
-            t["preco_atual"]=px
-        rows=[t for t in st.session_state.paper_book if t["pair"]==pair]
-        if rows: st.dataframe(pd.DataFrame(rows),use_container_width=True,hide_index=True)
-        else: st.info("Nenhuma posição simulada aberta/fechada para este par.")
-        if st.button("Zerar livro simulado deste par"):
-            st.session_state.paper_book=[t for t in st.session_state.paper_book if t["pair"]!=pair]
-            st.session_state.paper_last_candle.pop(pair,None); st.rerun()
-        if st.session_state.paper_book:
-            st.download_button("Exportar livro paper CSV",pd.DataFrame(st.session_state.paper_book).to_csv(index=False).encode(), "aave_forex_paper.csv","text/csv")
-    with tab4:
-        st.subheader("Como o motor decide")
-        st.markdown("""
-- Ensemble de Random Forest, Extra Trees e Gradient Boosting.
-- Horizontes separados: 1h, 24h, 7d e 30d.
-- Indicadores de momentum, tendência, volatilidade, ATR e calendário temporal.
-- Validação cronológica com purge para reduzir vazamento por sobreposição dos rótulos.
-- Métricas de acurácia balanceada e Brier score; desempenho passado não garante desempenho futuro.
-- Confluência em 1h, 4h, diário e semanal.
-        """)
-        st.warning("Limitações atuais: Yahoo Finance não é feed executável de corretora; volume spot Forex não é volume consolidado; sentimento VADER é lexical e não entende plenamente contexto/ironia; calendário/notícias exigem chave Finnhub; custos e spreads reais ainda não são modelados; paper trading fica na sessão e não é persistente.")
-except Exception as e:
-    st.error(f"Falha ao carregar dados: {e}")
-    st.info("Verifique a disponibilidade do provedor e tente novamente.")
-
+if "paper_seen" not in st.session_state: st.session_state.paper_seen={}
+tabs=st.tabs(["Radar de oportunidades","Análise detalhada","Notícias e eventos","Paper trading"])
+with tabs[0]:
+ st.subheader("Ranking automático dos pares")
+ ranked=[]; bar=st.progress(0)
+ for i,p in enumerate(pairs):
+  try:
+   rp=market(p,period)
+   if len(rp)<300: raise ValueError("Histórico insuficiente")
+   pred=train_predict(rp,24); plan=make_trade_plan(rp,pred,threshold); trends=timeframe_trends(rp)
+   score=round(max(pred["prob_up"],pred["prob_down"])*55+pred["metrics"]["balanced_accuracy"]*25+sum(v in ["ALTA","BAIXA"] for v in trends.values())*5,1)
+   ranked.append({"Par":p,"Direção":plan["action"],"Probabilidade":round(plan.get("probability",max(pred["prob_up"],pred["prob_down"]))*100,1),"Score":score,"Validação":round(pred["metrics"]["balanced_accuracy"]*100,1),"Estado":plan.get("state",plan.get("reason","")),"plano":plan})
+  except Exception as e: ranked.append({"Par":p,"Direção":"N/D","Probabilidade":0,"Score":0,"Validação":0,"Estado":str(e),"plano":None})
+  bar.progress((i+1)/len(pairs))
+ valid=[x for x in ranked if x["plano"] and x["plano"]["action"] in ["COMPRA","VENDA"]]
+ ranked.sort(key=lambda x:x["Score"],reverse=True)
+ if valid:
+  best=max(valid,key=lambda x:x["Score"]); pl=best["plano"]
+  st.success(f"Melhor setup detectado: {best['Par']} — {best['Direção']} — score {best['Score']}/100")
+  a,b,c,d=st.columns(4); a.metric("Entrada gatilho",f"{pl['entry']:.5f}"); b.metric("Stop loss",f"{pl['stop']:.5f}"); c.metric("Alvo 1 (2R)",f"{pl['target1']:.5f}"); d.metric("Alvo 2 (3R)",f"{pl['target2']:.5f}")
+  st.write("Condição: "+pl["state"]+". Justificativa: "+pl["reason"])
+  st.caption("Entrada somente após rompimento e fechamento do candle; não entrar apenas no toque do nível.")
+ else: st.warning("NENHUMA OPORTUNIDADE QUALIFICADA. O sistema prefere não operar sem confluência.")
+ st.dataframe(pd.DataFrame([{k:v for k,v in x.items() if k!="plano"} for x in ranked]),use_container_width=True,hide_index=True)
+with tabs[1]:
+ try:
+  raw=market(pair,period); last=raw.iloc[-1]
+  a,b,c,d=st.columns(4); a.metric(pair,f"{last.close:.5f}"); b.metric("Variação 24h",f"{(last.close/raw.close.iloc[-25]-1)*100:+.2f}%"); c.metric("Candles",len(raw)); d.metric("Último candle",last.time.strftime("%d/%m %H:%M UTC"))
+  fig=go.Figure(go.Candlestick(x=raw.time,open=raw.open,high=raw.high,low=raw.low,close=raw.close,name=pair)); fig.update_layout(height=400,xaxis_rangeslider_visible=False,template="plotly_dark"); st.plotly_chart(fig,use_container_width=True)
+  trends=timeframe_trends(raw); cols=st.columns(4)
+  for col,(tf,v) in zip(cols,trends.items()): col.metric(tf,v)
+  results={}; cols=st.columns(4)
+  for col,(label,h) in zip(cols,HORIZONS.items()):
+   try:
+    r=train_predict(raw,h); results[label]=r; col.metric("Prob. alta "+label,f"{r['prob_up']:.1%}"); col.metric("Prob. baixa",f"{r['prob_down']:.1%}"); col.caption(f"Balanced acc. {r['metrics']['balanced_accuracy']:.1%} | Brier {r['metrics']['brier']:.3f}")
+   except Exception as e: col.warning(label+": "+str(e))
+  if "24h" in results:
+   plan=make_trade_plan(raw,results["24h"],threshold); st.subheader("Plano condicional")
+   if plan["action"] in ["COMPRA","VENDA"]:
+    st.write(plan["action"]+" — "+plan["state"]); st.write(f"Entrada: {plan['entry']:.5f} | Stop: {plan['stop']:.5f} | Alvo 1: {plan['target1']:.5f} | Alvo 2: {plan['target2']:.5f}"); st.caption(plan["reason"])
+   else: st.info("AGUARDAR: "+plan["reason"])
+   st.bar_chart(results["24h"]["features"])
+ except Exception as e: st.error("Falha na análise: "+str(e))
+with tabs[2]:
+ try:
+  n,note=news(); st.caption(note)
+  if n.empty: st.info("Notícias indisponíveis. Configure Finnhub API key.")
+  else: st.metric("Sentimento lexical médio",f"{n.sentiment.mean():+.3f}"); st.dataframe(n[["published","source","headline","sentiment","url"]].head(40),use_container_width=True,hide_index=True)
+  st.subheader("Calendário econômico — 7 dias"); cal,note=calendar(); st.caption(note)
+  if cal.empty: st.info("Calendário indisponível ou sem chave.")
+  else: st.dataframe(cal,use_container_width=True,hide_index=True)
+ except Exception as e: st.warning(str(e))
+with tabs[3]:
+ st.subheader("Livro de operações simuladas"); enabled=st.toggle("Ativar novas posições paper",True)
+ for p in pairs:
+  try:
+   rp=market(p,period); pred=train_predict(rp,24); plan=make_trade_plan(rp,pred,threshold); candle=rp.iloc[-1].time.isoformat()
+   opened=any(t["pair"]==p and t["status"]=="PENDENTE" for t in st.session_state.paper_book)
+   if enabled and plan["action"] in ["COMPRA","VENDA"] and plan.get("state","").startswith("AGUARDAR") and not opened and st.session_state.paper_seen.get(p)!=candle:
+    st.session_state.paper_book.insert(0,{"par":p,"lado":plan["action"],"entrada_gatilho":plan["entry"],"stop":plan["stop"],"alvo1":plan["target1"],"alvo2":plan["target2"],"probabilidade":plan["probability"],"abertura_utc":candle,"status":"PENDENTE"}); st.session_state.paper_seen[p]=candle
+  except Exception: pass
+ if st.session_state.paper_book:
+  st.dataframe(pd.DataFrame(st.session_state.paper_book),use_container_width=True,hide_index=True); st.download_button("Exportar CSV",pd.DataFrame(st.session_state.paper_book).to_csv(index=False).encode(),"forex_paper_book.csv","text/csv")
+ else: st.info("Nenhuma operação simulada. O sistema não força entradas.")
+ if st.button("Limpar livro paper"): st.session_state.paper_book=[]; st.session_state.paper_seen={}; st.rerun()
 st.divider()
-st.warning("Uso experimental e educacional. Não é recomendação de investimento. Nenhuma ordem real é executada. Não armazene credenciais da corretora no código. Antes de qualquer uso com dinheiro real, exigir backtest walk-forward, spread/slippage/swaps, teste prolongado e validação independente.")
+st.warning("Protótipo experimental. Cotações podem atrasar e diferir da corretora; Forex é OTC e não possui volume consolidado. Níveis são cenários condicionais, não ordens. Faltam spread, comissões, swaps, slippage, persistência durável e bloqueio de notícias por moeda. Nunca habilitar ordens reais nesta fase.")
