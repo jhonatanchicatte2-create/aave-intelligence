@@ -18,7 +18,7 @@ with st.sidebar:
  pairs=list(dict.fromkeys(pairs)) or DEFAULT
  pair=st.selectbox("Análise detalhada",pairs); period=st.selectbox("Histórico",["730d","365d","180d"])
  threshold=st.slider("Confiança mínima",.55,.85,.66,.01); refresh=st.button("Atualizar tudo",use_container_width=True)
- st.caption("Cotações indicativas: Yahoo Finance. Notícias/calendário: Finnhub com chave opcional.")
+ st.caption("Cotações indicativas: Yahoo Finance. Notícias/calendário: Finnhub. Sem calendário válido, novos sinais ficam bloqueados.")
  st.caption("Configure FINNHUB_API_KEY em Streamlit Secrets.")
  st.subheader("Custos estimados (paper)")
  spread_cost=st.number_input("Spread (pips)",0.0,10.0,1.5,.1)
@@ -87,6 +87,7 @@ with tabs[1]:
    st.dataframe(pair_events,use_container_width=True,hide_index=True)
   trends=timeframe_trends(raw); cols=st.columns(4)
   for col,(tf,v) in zip(cols,trends.items()): col.metric(tf,v)
+  st.caption("Horizontes calculados em candles horários de mercado (não em horas corridas); fins de semana e feriados não geram candles Forex.")
   results={}; cols=st.columns(4)
   for col,(label,h) in zip(cols,HORIZONS.items()):
    try:
