@@ -90,6 +90,8 @@ def process_paper_candle(trades, pair, candle):
                 continue
             entry = max(trade["gatilho"], op) if buy else min(trade["gatilho"], op)
             trade["entrada"] = float(entry)
+            # Recalculate R against the simulated fill, including any opening gap.
+            trade["risco_preco"] = abs(float(entry) - float(trade["stop"]))
             trade["abertura_utc"] = ts.isoformat()
             trade["status"] = "ABERTA"
 
