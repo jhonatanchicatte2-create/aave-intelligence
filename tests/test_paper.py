@@ -59,7 +59,11 @@ class PaperTradingTests(unittest.TestCase):
 
     def test_pending_trade_expires_after_72_hours(self):
         trades = [self.trade()]
-        process_paper_candle(trades, "EUR/USD", self.candle("14", 1.1000, 1.1005, 1.0995))
+        expiry_candle = {
+            "time": pd.Timestamp("2026-01-04T11:00:00+00:00"),
+            "open": 1.1000, "high": 1.1005, "low": 1.0995, "close": 1.1000,
+        }
+        process_paper_candle(trades, "EUR/USD", expiry_candle)
         self.assertEqual(trades[0]["status"], "EXPIRADA")
 
     def test_sqlite_persistence_round_trip(self):
