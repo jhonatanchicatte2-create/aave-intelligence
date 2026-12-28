@@ -46,16 +46,30 @@ class PaperTradingTests(unittest.TestCase):
 
     def test_stop_wins_when_stop_and_target_are_touched_together(self):
         trades = [self.trade()]
-        process_paper_candle(trades, "EUR/USD", self.candle("11", 1.1000, 1.1040, 1.0980))
+        process_paper_candle(trades, "EUR/USD", self.candle("11", 1.1000, 1.1010, 1.0995))
+        self.assertEqual(trades[0]["status"], "ABERTA")
+        process_paper_candle(trades, "EUR/USD", self.candle("12", 1.1000, 1.1040, 1.0980))
         self.assertEqual(trades[0]["status"], "ENCERRADA")
         self.assertEqual(trades[0]["motivo_saida"], "STOP")
         self.assertLess(trades[0]["resultado_R"], 0)
 
     def test_target_two_is_recorded_when_reached(self):
         trades = [self.trade()]
-        process_paper_candle(trades, "EUR/USD", self.candle("11", 1.1000, 1.1050, 1.0995))
+        process_paper_candle(trades, "EUR/USD", self.candle("11", 1.1000, 1.1010, 1.0995))
+        process_paper_candle(trades, "EUR/USD", self.candle("12", 1.1000, 1.1050, 1.0995))
         self.assertEqual(trades[0]["motivo_saida"], "ALVO 2 (3R)")
         self.assertAlmostEqual(trades[0]["resultado_R"], 3.0, places=6)
+
+
+    def test_wick_through_trigger_without_close_does_not_enter(self):
+        trades = [self.trade()]
+        process_paper_candle(trades, "EUR/USD", self.candle("11", 1.0990, 1.1020, 1.0985))
+        self.assertEqual(trades[0]["status"], "PENDENTE")
+
+    def test_entry_candle_extremes_do_not_close_trade(self):
+        trades = [self.trade()]
+        process_paper_candle(trades, "EUR/USD", self.candle("11", 1.1000, 1.1040, 1.0980))
+        self.assertEqual(trades[0]["status"], "ABERTA")
 
     def test_pending_trade_expires_after_72_hours(self):
         trades = [self.trade()]
