@@ -23,3 +23,50 @@ def get_economic_calendar():
  df=pd.DataFrame(r.json().get("economicCalendar",[]))
  if not df.empty and "time" in df: df["time"]=pd.to_datetime(df.time,utc=True,errors="coerce")
  return df,"Calendário Finnhub; confira horários e revisões na fonte original."
+
+
+COUNTRY_CURRENCIES = {
+    "US": "USD", "USA": "USD", "UNITED STATES": "USD", "UNITED STATES OF AMERICA": "USD",
+    "EU": "EUR", "EUROZONE": "EUR", "GERMANY": "EUR", "FRANCE": "EUR",
+    "ITALY": "EUR", "SPAIN": "EUR", "EURO AREA": "EUR",
+    "GB": "GBP", "UK": "GBP", "UNITED KINGDOM": "GBP",
+    "JP": "JPY", "JAPAN": "JPY",
+    "CH": "CHF", "SWITZERLAND": "CHF",
+    "AU": "AUD", "AUSTRALIA": "AUD",
+    "CA": "CAD", "CANADA": "CAD",
+    "NZ": "NZD", "NEW ZEALAND": "NZD",
+}
+
+
+def get_pair_event_risk(calendar, pair, now=None, before_minutes=30, after_minutes=60):
+    """Return high-impact events for either currency in a pair near current time.
+
+    Finnhub calendar country codes/names are mapped conservatively. Unknown
+    country labels are not guessed and therefore cannot trigger a block.
+    """
+    if calendar is None or calendar.empty:
+        return pd.DataFrame()
+    if "country" not in calendar.columns or "time" not in calendar.columns:
+        return pd.DataFrame()
+    if "impact" not in calendar.columns:
+        return pd.DataFrame()
+    currencies = {pair.replace("/", "")[:3], pair.replace("/", "")[3:]}
+    country = calendar["country"].fillna("").astype(str).str.strip().str.upper()
+    mapped = country.map(COUNTRY_CURRENCIES)
+    impact = calendar["impact"].fillna("").astype(str).str.strip().str.lower()
+    high = impact.isin({"high", "3", "3.0"})
+    times = pd.to_datetime(calendar["time"], utc=True, errors="coerce")
+    current = pd.Timestamp.now(tz="UTC") if now is None else pd.Timestamp(now)
+    if current.tzinfo is None:
+        current = current.tz_localize("UTC")
+    else:
+        current = current.tz_convert("UTC")
+    start = current - pd.Timedelta(minutes=before_minutes)
+    end = current + pd.Timedelta(minutes=after_minutes)
+    mask = mapped.isin(currencies) & high & times.between(start, end, inclusive="both")
+    result = calendar.loc[mask].copy()
+    if result.empty:
+        return result
+    result["time"] = times.loc[result.index]
+    result["currency"] = mapped.loc[result.index]
+    return result.sort_values("time")
