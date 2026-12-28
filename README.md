@@ -4,7 +4,7 @@ Painel de análise Forex com ranking automático de pares, ensemble de ML, níve
 ## Recursos
 - Pares personalizáveis e ranking automático.
 - Ensemble Random Forest, Extra Trees e Gradient Boosting.
-- Horizontes 1h, 24h, 7d e 30d; tendências 1h/4h/diário/semanal.
+- Horizontes de 1, 24, 168 e 720 candles horários (tempo de mercado; fins de semana/feriados não contam); tendências 1h/4h/diário/semanal.
 - Entrada por rompimento confirmado, stop baseado em ATR e alvos 2R/3R.
 - Notícias e calendário Finnhub (chave opcional).
 - Paper trading com rompimento confirmado no fechamento, stop/alvos, expiração de gatilho e resultado bruto/líquido em múltiplos de risco (R).
@@ -18,7 +18,7 @@ Painel de análise Forex com ranking automático de pares, ensemble de ML, níve
 Obtenha uma chave em https://finnhub.io/ e configure no Streamlit Community Cloud em App settings → Secrets como FINNHUB_API_KEY = "sua_chave". Nunca publique a chave no GitHub.
 
 ## Fontes e limitações
-Cotações indicativas via Yahoo Finance/yfinance; notícias e calendário via Finnhub. Forex é OTC; preços e spreads variam entre corretoras. Cotações públicas podem atrasar. O ranking não garante vantagem estatística. A validação não substitui backtest walk-forward completo. Os custos do simulador são estimativas manuais, não cotações de corretora; valores reais de spread, comissão, swap e slippage ainda precisam ser obtidos de uma fonte de execução. O filtro de eventos só reconhece países mapeados e depende da disponibilidade/qualidade do calendário Finnhub. Ainda falta backtest walk-forward. SQLite persiste em disco local; ambientes gratuitos com disco efêmero podem perder o histórico ao reiniciar ou redeployar. O simulador usa OHLC horário e regras conservadoras, mas não reproduz a ordem intrabar real nem a execução de uma corretora.
+Cotações indicativas via Yahoo Finance/yfinance; notícias e calendário via Finnhub. Forex é OTC; preços e spreads variam entre corretoras. Cotações públicas podem atrasar. O ranking não garante vantagem estatística. A validação não substitui backtest walk-forward completo. Os custos do simulador são estimativas manuais, não cotações de corretora; valores reais de spread, comissão, swap e slippage ainda precisam ser obtidos de uma fonte de execução. O filtro de eventos só reconhece países mapeados e depende da disponibilidade/qualidade do calendário Finnhub; sem calendário válido, novos sinais ficam bloqueados. Ainda falta backtest walk-forward. SQLite persiste em disco local; ambientes gratuitos com disco efêmero podem perder o histórico ao reiniciar ou redeployar. O simulador usa OHLC horário e regras conservadoras, mas não reproduz a ordem intrabar real nem a execução de uma corretora.
 
 ## Segurança
 Sem execução de ordens reais. Não inserir credenciais de corretora no repositório. Probabilidades e níveis são estimativas experimentais, não recomendações ou garantias.
