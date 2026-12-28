@@ -18,18 +18,23 @@ def build_features(raw):
  d["hour"]=d.time.dt.hour; d["weekday"]=d.time.dt.dayofweek
  return d.replace([np.inf,-np.inf],np.nan)
 def train_predict(raw,horizon):
- d=build_features(raw); d["future_return"]=d.close.shift(-horizon)/d.close-1
+ d=build_features(raw); d["future_return"]=d.close.shift(-horizon)/d.close-1; d["label_end_time"]=d.time.shift(-horizon)
  vol=d.ret1.rolling(48).std(); band=(vol*np.sqrt(horizon)*.35).clip(lower=.00025,upper=.02)
  d["target"]=np.where(d.future_return>band,1,np.where(d.future_return < -band,0,np.nan))
- valid=d.dropna(subset=FEATURES+["target"]).copy()
+ valid=d.dropna(subset=FEATURES+["target","label_end_time"]).copy()
  if len(valid)<450 or valid.target.nunique()<2: raise ValueError(f"Histórico rotulado insuficiente ({len(valid)} amostras).")
- split=int(len(valid)*.8); train_end=split-horizon
- if train_end<220 or len(valid)-split<40: raise ValueError("Amostra insuficiente após validação cronológica.")
- X=valid[FEATURES]; y=valid.target.astype(int)
+ split=int(len(valid)*.8); test_start=valid.iloc[split].time
+ # Purge training labels whose forward-return window overlaps the test period.
+ train=valid.loc[valid.label_end_time < test_start]
+ test=valid.iloc[split:]
+ if len(train)<220 or len(test)<40 or train.target.nunique()<2:
+  raise ValueError("Amostra insuficiente após purge temporal; aumente o histórico.")
+ X_train=train[FEATURES]; y_train=train.target.astype(int)
+ X_test=test[FEATURES]; y_test=test.target.astype(int)
  model=VotingClassifier(estimators=[("rf",RandomForestClassifier(n_estimators=180,max_depth=7,min_samples_leaf=10,class_weight="balanced_subsample",random_state=17,n_jobs=-1)),("et",ExtraTreesClassifier(n_estimators=180,max_depth=8,min_samples_leaf=10,class_weight="balanced",random_state=23,n_jobs=-1)),("hgb",HistGradientBoostingClassifier(max_iter=120,max_leaf_nodes=15,l2_regularization=2,learning_rate=.06,random_state=31))],voting="soft")
- model.fit(X.iloc[:train_end],y.iloc[:train_end]); classes=list(model.classes_)
- p=model.predict_proba(X.iloc[split:])[:,classes.index(1)]; yt=y.iloc[split:]; pred=(p>=.5).astype(int)
- metrics={"accuracy":float(accuracy_score(yt,pred)),"balanced_accuracy":float(balanced_accuracy_score(yt,pred)),"brier":float(brier_score_loss(yt,p)),"test_samples":int(len(yt)),"base_rate":float(yt.mean()),"train_samples":int(train_end)}
+ model.fit(X_train,y_train); classes=list(model.classes_)
+ p=model.predict_proba(X_test)[:,classes.index(1)]; yt=y_test; pred=(p>=.5).astype(int)
+ metrics={"accuracy":float(accuracy_score(yt,pred)),"balanced_accuracy":float(balanced_accuracy_score(yt,pred)),"brier":float(brier_score_loss(yt,p)),"test_samples":int(len(yt)),"base_rate":float(yt.mean()),"train_samples":int(len(train)),"purge_hours":int(horizon)}
  latest=d.dropna(subset=FEATURES).iloc[[-1]]; prob=float(model.predict_proba(latest[FEATURES])[0,classes.index(1)])
  imp=pd.Series(model.named_estimators_["rf"].feature_importances_,index=FEATURES).sort_values(ascending=False).head(10)
  return {"prob_up":prob,"prob_down":1-prob,"price":float(latest.close.iloc[0]),"metrics":metrics,"samples":len(valid),"features":imp,"atr":float(latest.atr.iloc[0])}
