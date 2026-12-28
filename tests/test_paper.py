@@ -58,7 +58,9 @@ class PaperTradingTests(unittest.TestCase):
         process_paper_candle(trades, "EUR/USD", self.candle("11", 1.1000, 1.1010, 1.0995))
         process_paper_candle(trades, "EUR/USD", self.candle("12", 1.1000, 1.1050, 1.0995))
         self.assertEqual(trades[0]["motivo_saida"], "ALVO 2 (3R)")
-        self.assertAlmostEqual(trades[0]["resultado_R"], 3.0, places=6)
+        self.assertAlmostEqual(trades[0]["resultado_bruto_R"], 3.0, places=6)
+        self.assertGreater(trades[0]["custos_R"], 0)
+        self.assertLess(trades[0]["resultado_R"], 3.0)
 
 
     def test_wick_through_trigger_without_close_does_not_enter(self):
