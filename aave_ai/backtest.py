@@ -112,7 +112,8 @@ def walk_forward_diagnostic(
     winners = traded.loc[traded.net_R > 0, "net_R"].sum()
     losers = abs(traded.loc[traded.net_R < 0, "net_R"].sum())
     equity = traded.net_R.cumsum()
-    drawdown = equity - equity.cummax()
+    running_peak = equity.cummax().clip(lower=0.0)
+    drawdown = equity - running_peak
     return {
         "folds": len(frame),
         "trades": len(traded),
