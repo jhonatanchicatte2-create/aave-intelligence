@@ -4,6 +4,7 @@ import sqlite3
 from pathlib import Path
 
 import pandas as pd
+from aave_ai.costs import cost_in_r, estimate_round_trip_cost_pips
 
 
 def _db_path():
@@ -35,7 +36,7 @@ def save_paper_book(trades):
         )
 
 
-def create_paper_trade(pair, plan, candle_time):
+def create_paper_trade(pair, plan, candle_time, cost_config=None):
     """Create a simulated pending trade; never sends a real order."""
     return {
         "par": pair, "lado": plan["action"],
@@ -48,6 +49,11 @@ def create_paper_trade(pair, plan, candle_time):
         "abertura_utc": None, "fechamento_utc": None, "saida": None,
         "resultado_R": None, "status": "PENDENTE",
         "ultimo_candle_processado": None, "motivo_saida": None,
+        "custos_config": cost_config or {
+            "spread_pips": 1.5, "slippage_pips_per_side": 0.2,
+            "commission_pips": 0.0, "swap_pips_per_day": 0.0,
+        },
+        "resultado_bruto_R": None, "custos_R": None, "custos_pips": None,
     }
 
 
@@ -55,10 +61,20 @@ def _close_trade(trade, price, candle_time, reason):
     direction = 1 if trade["lado"] == "COMPRA" else -1
     trade["saida"] = float(price)
     trade["fechamento_utc"] = pd.Timestamp(candle_time).isoformat()
-    trade["resultado_R"] = (
+    trade["resultado_bruto_R"] = (
         direction * (float(price) - float(trade["entrada"]))
         / max(float(trade["risco_preco"]), 1e-12)
     )
+    opened = pd.Timestamp(trade["abertura_utc"])
+    held_hours = max(0.0, (pd.Timestamp(candle_time) - opened).total_seconds() / 3600)
+    config = trade.get("custos_config", {})
+    trade["custos_pips"] = estimate_round_trip_cost_pips(
+        **config, holding_hours=held_hours
+    )
+    trade["custos_R"] = cost_in_r(
+        trade["par"], trade["risco_preco"], **config, holding_hours=held_hours
+    )
+    trade["resultado_R"] = trade["resultado_bruto_R"] - trade["custos_R"]
     trade["status"] = "ENCERRADA"
     trade["motivo_saida"] = reason
 
