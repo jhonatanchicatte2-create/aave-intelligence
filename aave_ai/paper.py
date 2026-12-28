@@ -77,6 +77,9 @@ def process_paper_candle(trades, pair, candle):
 
         if trade["status"] == "PENDENTE":
             signal_time = pd.Timestamp(trade["sinal_utc"])
+            # A signal is generated after its candle closes: never fill on that candle.
+            if ts <= signal_time:
+                continue
             if ts - signal_time > pd.Timedelta(hours=72):
                 trade["status"] = "EXPIRADA"
                 trade["motivo_saida"] = "Gatilho não acionado em 72 horas"
