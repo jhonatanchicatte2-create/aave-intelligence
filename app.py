@@ -37,7 +37,11 @@ def news(): return get_forex_news()
 @st.cache_data(ttl=1800,show_spinner=False)
 def calendar(): return get_economic_calendar()
 if refresh: market.clear(); news.clear(); calendar.clear()
-cal_df, cal_note = calendar()
+try:
+ cal_df, cal_note = calendar()
+except Exception as exc:
+ cal_df, cal_note = pd.DataFrame(), "Falha ao carregar calendário: "+str(exc)
+calendar_ok = str(cal_note).startswith("Calendário Finnhub")
 if "paper_book" not in st.session_state: st.session_state.paper_book=load_paper_book()
 if "paper_seen" not in st.session_state: st.session_state.paper_seen={}
 tabs=st.tabs(["Radar de oportunidades","Análise detalhada","Notícias e eventos","Paper trading"])
@@ -50,7 +54,9 @@ with tabs[0]:
    if len(rp)<300: raise ValueError("Histórico insuficiente")
    pred=train_predict(rp,24); plan=make_trade_plan(rp,pred,threshold); trends=timeframe_trends(rp)
    event_risk=get_pair_event_risk(cal_df,p)
-   if not event_risk.empty:
+   if not calendar_ok:
+    plan={"action":"AGUARDAR","state":"BLOQUEADO: calendário econômico indisponível","reason":"Configure/valide FINNHUB_API_KEY para liberar sinais com filtro de eventos."}
+   elif not event_risk.empty:
     plan={"action":"AGUARDAR","state":"BLOQUEADO por evento econômico de alto impacto","reason":"Evento de alto impacto próximo para "+", ".join(event_risk.currency.astype(str).unique())}
    side = "ALTA" if pred["prob_up"] > pred["prob_down"] else "BAIXA"
    aligned = sum(v == side for v in trends.values())
@@ -74,7 +80,9 @@ with tabs[1]:
   a,b,c,d=st.columns(4); a.metric(pair,f"{last.close:.5f}"); b.metric("Variação 24h",f"{(last.close/raw.close.iloc[-25]-1)*100:+.2f}%"); c.metric("Candles",len(raw)); d.metric("Último candle",last.time.strftime("%d/%m %H:%M UTC"))
   fig=go.Figure(go.Candlestick(x=raw.time,open=raw.open,high=raw.high,low=raw.low,close=raw.close,name=pair)); fig.update_layout(height=400,xaxis_rangeslider_visible=False,template="plotly_dark"); st.plotly_chart(fig,use_container_width=True)
   pair_events=get_pair_event_risk(cal_df,pair)
-  if not pair_events.empty:
+  if not calendar_ok:
+   st.error("Calendário econômico indisponível. Sinais bloqueados até configurar/validar FINNHUB_API_KEY.")
+  elif not pair_events.empty:
    st.error("RISCO DE EVENTO: sinal bloqueado para este par. Eventos de alto impacto próximos:")
    st.dataframe(pair_events,use_container_width=True,hide_index=True)
   trends=timeframe_trends(raw); cols=st.columns(4)
@@ -86,7 +94,8 @@ with tabs[1]:
    except Exception as e: col.warning(label+": "+str(e))
   if "24h" in results:
    plan=make_trade_plan(raw,results["24h"],threshold)
-   if not pair_events.empty: plan={"action":"AGUARDAR","reason":"Bloqueado por evento econômico de alto impacto."}
+   if not calendar_ok: plan={"action":"AGUARDAR","reason":"Bloqueado: calendário econômico indisponível."}
+   elif not pair_events.empty: plan={"action":"AGUARDAR","reason":"Bloqueado por evento econômico de alto impacto."}
    st.subheader("Plano condicional")
    if plan["action"] in ["COMPRA","VENDA"]:
     st.write(plan["action"]+" — "+plan["state"]); st.write(f"Entrada: {plan['entry']:.5f} | Stop: {plan['stop']:.5f} | Alvo 1: {plan['target1']:.5f} | Alvo 2: {plan['target2']:.5f}"); st.caption(plan["reason"])
@@ -120,7 +129,7 @@ with tabs[3]:
    candle=rp.iloc[-1].time.isoformat()
    opened=any((t.get("par")==p and t.get("status") in ["PENDENTE","ABERTA"]) or (t.get("par")==p and t.get("sinal_utc")==candle) for t in st.session_state.paper_book)
    event_risk=get_pair_event_risk(cal_df,p)
-   if enabled and event_risk.empty and plan["action"] in ["COMPRA","VENDA"] and plan.get("state","").startswith("AGUARDAR") and not opened and st.session_state.paper_seen.get(p)!=candle:
+   if enabled and calendar_ok and event_risk.empty and plan["action"] in ["COMPRA","VENDA"] and plan.get("state","").startswith("AGUARDAR") and not opened and st.session_state.paper_seen.get(p)!=candle:
     st.session_state.paper_book.insert(0,create_paper_trade(p,plan,candle,cost_config))
     st.session_state.paper_seen[p]=candle
   except Exception as e:
