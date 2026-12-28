@@ -35,6 +35,9 @@ def train_predict(raw,horizon):
  model.fit(X_train,y_train); classes=list(model.classes_)
  p=model.predict_proba(X_test)[:,classes.index(1)]; yt=y_test; pred=(p>=.5).astype(int)
  metrics={"accuracy":float(accuracy_score(yt,pred)),"balanced_accuracy":float(balanced_accuracy_score(yt,pred)),"brier":float(brier_score_loss(yt,p)),"test_samples":int(len(yt)),"base_rate":float(yt.mean()),"train_samples":int(len(train)),"purge_hours":int(horizon)}
+ # Keep holdout metrics untouched, then refit for the live estimate using all labels
+ # that are already observable at the latest candle.
+ model.fit(valid[FEATURES],valid.target.astype(int))
  latest=d.dropna(subset=FEATURES).iloc[[-1]]; prob=float(model.predict_proba(latest[FEATURES])[0,classes.index(1)])
  imp=pd.Series(model.named_estimators_["rf"].feature_importances_,index=FEATURES).sort_values(ascending=False).head(10)
  return {"prob_up":prob,"prob_down":1-prob,"price":float(latest.close.iloc[0]),"metrics":metrics,"samples":len(valid),"features":imp,"atr":float(latest.atr.iloc[0])}
