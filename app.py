@@ -97,12 +97,12 @@ with tabs[3]:
    # Advance all existing positions with newly completed candles, exactly once.
    active=[t for t in st.session_state.paper_book if t.get("par")==p and t.get("status") in ["PENDENTE","ABERTA"]]
    if active:
-    for _, candle_row in rp.tail(100).iterrows():
+    for _, candle_row in rp.iterrows():
      process_paper_candle(st.session_state.paper_book,p,candle_row)
    pred=train_predict(rp,24)
    plan=make_trade_plan(rp,pred,threshold)
    candle=rp.iloc[-1].time.isoformat()
-   opened=any(t.get("par")==p and t.get("status") in ["PENDENTE","ABERTA"] for t in st.session_state.paper_book)
+   opened=any((t.get("par")==p and t.get("status") in ["PENDENTE","ABERTA"]) or (t.get("par")==p and t.get("sinal_utc")==candle) for t in st.session_state.paper_book)
    if enabled and plan["action"] in ["COMPRA","VENDA"] and plan.get("state","").startswith("AGUARDAR") and not opened and st.session_state.paper_seen.get(p)!=candle:
     st.session_state.paper_book.insert(0,create_paper_trade(p,plan,candle))
     st.session_state.paper_seen[p]=candle
@@ -126,4 +126,4 @@ with tabs[3]:
   save_paper_book([])
   st.rerun()
 st.divider()
-st.warning("Protótipo experimental. Cotações podem atrasar e diferir da corretora; Forex é OTC e não possui volume consolidado. Níveis são cenários condicionais, não ordens. Faltam spread, comissões, swaps, slippage, persistência durável e bloqueio de notícias por moeda. Nunca habilitar ordens reais nesta fase.")
+st.warning("Protótipo experimental. Cotações podem atrasar e diferir da corretora; Forex é OTC e não possui volume consolidado. Níveis são cenários condicionais, não ordens. A validação aplica purge temporal, mas ainda não substitui walk-forward e backtest com spread, comissão, swap e slippage. SQLite persiste no disco local; hospedagens com disco efêmero podem perder o histórico. Notícias ainda não bloqueiam automaticamente sinais por moeda. Nunca habilitar ordens reais nesta fase.")
