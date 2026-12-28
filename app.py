@@ -1,100 +1,141 @@
 import streamlit as st
 import pandas as pd
 import plotly.graph_objects as go
-from aave_ai.market_data import get_market_bundle, get_aave_protocol_tvl
-from aave_ai.model import HORIZONS, train_and_predict
-from aave_ai.features import build_features
+from aave_ai.forex_data import get_forex_history, normalize_pair
+from aave_ai.forex_model import HORIZONS, train_predict, timeframe_trends
+from aave_ai.news import get_forex_news, get_economic_calendar
 
-st.set_page_config(page_title="AAVE Intelligence", page_icon="🧠", layout="wide")
-st.title("🧠 AAVE Intelligence")
-st.caption("Pesquisa experimental de mercado • Somente análise e simulação • Sem execução de ordens")
+st.set_page_config(page_title="AAVE Intelligence | FX",page_icon="🧠",layout="wide")
+st.title("🧠 AAVE Intelligence | Forex")
+st.caption("Motor experimental de análise multimodal • Paper trading • Sem execução de ordens reais")
 
 with st.sidebar:
-    st.header("Configurações")
-    refresh = st.button("🔄 Atualizar dados", use_container_width=True)
-    st.caption("Fonte principal: candles públicos AAVEUSDT, BTCUSDT e ETHUSDT da Binance.")
-    st.caption("Atualize manualmente para buscar os dados mais recentes.")
+    st.header("Universo de mercado")
+    pairs_text=st.text_input("Pares (separados por vírgula)","EUR/USD, GBP/USD, USD/JPY")
+    pairs=[]
+    for p in pairs_text.split(","):
+        try: pairs.append(normalize_pair(p))
+        except Exception: pass
+    pairs=list(dict.fromkeys(pairs))
+    if not pairs: pairs=["EUR/USD"]
+    pair=st.selectbox("Par principal",pairs)
+    period=st.selectbox("Histórico",["730d","365d","180d"],index=0)
+    refresh=st.button("Atualizar fontes",use_container_width=True)
+    st.caption("Cotações históricas indicativas: Yahoo Finance. Notícias/calendário: Finnhub com chave opcional.")
+    st.caption("Configure FINNHUB_API_KEY em Streamlit → App settings → Secrets.")
 
-@st.cache_data(ttl=300, show_spinner=False)
-def load_data():
-    return get_market_bundle()
-
+@st.cache_data(ttl=300,show_spinner=False)
+def market(pair,period): return get_forex_history(pair,period=period,interval="1h")
+@st.cache_data(ttl=900,show_spinner=False)
+def news_data(): return get_forex_news()
+@st.cache_data(ttl=1800,show_spinner=False)
+def calendar_data(): return get_economic_calendar()
 if refresh:
-    load_data.clear()
+    market.clear(); news_data.clear(); calendar_data.clear()
 
+if "paper_book" not in st.session_state: st.session_state.paper_book=[]
+if "paper_last_candle" not in st.session_state: st.session_state.paper_last_candle={}
+
+tab1,tab2,tab3,tab4=st.tabs(["Painel de mercado","Notícias e eventos","Paper trading","Metodologia e qualidade"])
 try:
-    with st.spinner("Coletando dados de mercado..."):
-        raw = load_data()
-    last = raw.iloc[-1]
-    c1,c2,c3,c4 = st.columns(4)
-    c1.metric("AAVE / USDT", f"${last.close:,.4f}")
-    c2.metric("Variação 24h", f"{(last.close/raw.close.iloc[-25]-1)*100:+.2f}%")
-    c3.metric("Volume da última hora", f"{last.volume:,.0f} AAVE")
-    c4.metric("Candles disponíveis", f"{len(raw):,}")
-
-    st.subheader("Histórico de preço")
-    fig = go.Figure()
-    fig.add_trace(go.Candlestick(x=raw.time, open=raw.open, high=raw.high, low=raw.low, close=raw.close, name="AAVE"))
-    fig.update_layout(height=430, xaxis_rangeslider_visible=False, template="plotly_dark")
-    st.plotly_chart(fig, use_container_width=True)
-
-    st.subheader("Previsões por horizonte")
-    cols = st.columns(4)
-    results = {}
-    for col, (name, hours) in zip(cols, HORIZONS.items()):
-        with col:
+    with st.spinner("Coletando cotações e calculando modelos..."):
+        raw=market(pair,period)
+    if len(raw)<250: st.error("Dados insuficientes para análise."); st.stop()
+    last=raw.iloc[-1]
+    with tab1:
+        st.subheader(pair)
+        a,b,c,d=st.columns(4)
+        a.metric("Último preço",f"{last.close:.5f}")
+        b.metric("Variação 24h",f"{(last.close/raw.close.iloc[-25]-1)*100:+.2f}%")
+        c.metric("Candles",f"{len(raw):,}")
+        d.metric("Última atualização",last.time.strftime("%d/%m %H:%M UTC"))
+        fig=go.Figure(go.Candlestick(x=raw.time,open=raw.open,high=raw.high,low=raw.low,close=raw.close,name=pair))
+        fig.update_layout(height=420,xaxis_rangeslider_visible=False,template="plotly_dark")
+        st.plotly_chart(fig,use_container_width=True)
+        st.subheader("Confluência multi-timeframe")
+        trends=timeframe_trends(raw)
+        cols=st.columns(4)
+        for col,(tf,value) in zip(cols,trends.items()): col.metric(tf,value)
+        st.subheader("Ensemble de modelos")
+        results={}
+        cols=st.columns(4)
+        for col,(label,hours) in zip(cols,HORIZONS.items()):
             try:
-                with st.spinner(f"Treinando {name}..."):
-                    result = train_and_predict(raw, hours)
-                results[name] = result
-                col.metric("Probabilidade de alta", f"{result['prob_up']*100:.1f}%")
-                col.metric("Probabilidade de queda", f"{result['prob_down']*100:.1f}%")
-                col.write(f"Cenário estatístico: **${result['scenario_price']:,.4f}**")
-                if result["prob_up"] >= 0.60:
-                    col.success("Viés estatístico de alta")
-                elif result["prob_up"] <= 0.40:
-                    col.error("Viés estatístico de baixa")
-                else:
-                    col.info("Sinal inconclusivo")
-                col.caption(f"Acurácia teste temporal: {result['metrics']['accuracy']*100:.1f}% • {result['metrics']['test_samples']} amostras")
-            except Exception as e:
-                col.warning(str(e))
-
-    st.subheader("Indicadores técnicos")
-    f = build_features(raw).iloc[-1]
-    a,b,c,d = st.columns(4)
-    a.metric("RSI 14", f"{f.rsi_14:.1f}" if pd.notna(f.rsi_14) else "N/D")
-    b.metric("MACD normalizado", f"{f.macd:.4f}" if pd.notna(f.macd) else "N/D")
-    c.metric("Retorno 24h", f"{f.ret_24h*100:+.2f}%" if pd.notna(f.ret_24h) else "N/D")
-    d.metric("Volatilidade 24h", f"{f.volatility_24*100:.2f}%" if pd.notna(f.volatility_24) else "N/D")
-
-    if results:
-        st.subheader("O que mais influenciou os modelos")
-        horizon_choice = st.selectbox("Horizonte", list(results.keys()))
-        imp = results[horizon_choice]["feature_importance"].sort_values()
-        st.bar_chart(imp)
-
-    st.subheader("Fundamentos do protocolo Aave")
-    try:
-        tvl = get_aave_protocol_tvl()
-        if tvl.get("latest_tvl"):
-            st.metric("TVL agregado informado pela DefiLlama", f"${tvl['latest_tvl']:,.0f}")
+                result=train_predict(raw,hours); results[label]=result
+                col.metric(f"Prob. alta · {label}",f"{result['prob_up']*100:.1f}%")
+                col.metric("Prob. baixa",f"{result['prob_down']*100:.1f}%")
+                col.caption(f"Teste: {result['metrics']['test_samples']} | Brier: {result['metrics']['brier']:.3f}")
+            except Exception as e: col.warning(f"{label}: {e}")
+        st.subheader("Leitura operacional")
+        r=results.get("24h")
+        if r:
+            aligned=sum(1 for v in trends.values() if v=="ALTA") if r["prob_up"]>=.5 else sum(1 for v in trends.values() if v=="BAIXA")
+            confidence=max(r["prob_up"],r["prob_down"])
+            if confidence>=.65 and aligned>=2:
+                st.success(f"Viés { 'COMPRA' if r['prob_up']>=.5 else 'VENDA' } com confluência parcial ({aligned}/4 períodos). Isso ainda é sinal experimental, não ordem.")
+            else: st.info("SEM OPERAÇÃO: confiança/confluência insuficiente. Aguardar confirmação.")
+            st.write("Principais variáveis do modelo:")
+            st.bar_chart(r["features"])
+        else: st.info("Sem previsão válida para 24h.")
+    with tab2:
+        st.subheader("Notícias Forex")
+        n,notice=news_data(); st.caption(notice)
+        if n.empty: st.info("Notícias indisponíveis. Configure a chave Finnhub gratuita para ativar.")
         else:
-            st.info("TVL indisponível nesta consulta.")
-    except Exception:
-        st.info("Dados fundamentais temporariamente indisponíveis. As previsões de preço continuam separadas.")
-
-    st.subheader("Dados brutos")
-    st.dataframe(raw.tail(30), use_container_width=True, hide_index=True)
-    st.download_button("Baixar histórico CSV", raw.to_csv(index=False).encode("utf-8"), "aave_market_data.csv", "text/csv")
-
+            mean=float(n.sentiment.mean())
+            st.metric("Sentimento médio lexical das notícias",f"{mean:+.3f}")
+            st.dataframe(n[["published","source","headline","sentiment","url"]].head(30),use_container_width=True,hide_index=True)
+        st.subheader("Calendário econômico — próximos 7 dias")
+        cal,cal_note=calendar_data(); st.caption(cal_note)
+        if cal.empty: st.info("Calendário indisponível sem chave Finnhub ou quando a API não retornar eventos.")
+        else: st.dataframe(cal,use_container_width=True,hide_index=True)
+    with tab3:
+        st.subheader("Simulador automático (paper trading)")
+        st.write("Sinais avaliados no fechamento de cada candle carregado. Posições simuladas usam ATR para stop e alvo 2R.")
+        enabled=st.toggle("Ativar geração de novas posições simuladas",value=True)
+        threshold=st.slider("Probabilidade mínima",0.55,0.85,0.68,0.01)
+        r=results.get("24h")
+        key=f"{pair}:{last.time.isoformat()}"
+        open_trade=any(t["pair"]==pair and t["status"]=="ABERTA" for t in st.session_state.paper_book)
+        if enabled and r and st.session_state.paper_last_candle.get(pair)!=key and not open_trade:
+            direction="COMPRA" if r["prob_up"]>=threshold else ("VENDA" if r["prob_down"]>=threshold else None)
+            if direction:
+                entry=float(last.close); risk=max(float(r["atr"])*1.5,entry*.0008)
+                st.session_state.paper_book.insert(0,{"pair":pair,"lado":direction,"entrada":entry,
+                    "stop":entry-risk if direction=="COMPRA" else entry+risk,
+                    "alvo":entry+2*risk if direction=="COMPRA" else entry-2*risk,
+                    "probabilidade":max(r["prob_up"],r["prob_down"]),"abertura_utc":last.time.isoformat(),"status":"ABERTA"})
+            st.session_state.paper_last_candle[pair]=key
+        for t in st.session_state.paper_book:
+            if t["pair"]!=pair or t["status"]!="ABERTA": continue
+            px=float(last.close)
+            stop_hit=px<=t["stop"] if t["lado"]=="COMPRA" else px>=t["stop"]
+            target_hit=px>=t["alvo"] if t["lado"]=="COMPRA" else px<=t["alvo"]
+            if stop_hit or target_hit:
+                t["status"]="STOP SIMULADO" if stop_hit else "ALVO SIMULADO"; t["saida"]=px
+            t["preco_atual"]=px
+        rows=[t for t in st.session_state.paper_book if t["pair"]==pair]
+        if rows: st.dataframe(pd.DataFrame(rows),use_container_width=True,hide_index=True)
+        else: st.info("Nenhuma posição simulada aberta/fechada para este par.")
+        if st.button("Zerar livro simulado deste par"):
+            st.session_state.paper_book=[t for t in st.session_state.paper_book if t["pair"]!=pair]
+            st.session_state.paper_last_candle.pop(pair,None); st.rerun()
+        if st.session_state.paper_book:
+            st.download_button("Exportar livro paper CSV",pd.DataFrame(st.session_state.paper_book).to_csv(index=False).encode(), "aave_forex_paper.csv","text/csv")
+    with tab4:
+        st.subheader("Como o motor decide")
+        st.markdown("""
+- Ensemble de Random Forest, Extra Trees e Gradient Boosting.
+- Horizontes separados: 1h, 24h, 7d e 30d.
+- Indicadores de momentum, tendência, volatilidade, ATR e calendário temporal.
+- Validação cronológica com purge para reduzir vazamento por sobreposição dos rótulos.
+- Métricas de acurácia balanceada e Brier score; desempenho passado não garante desempenho futuro.
+- Confluência em 1h, 4h, diário e semanal.
+        """)
+        st.warning("Limitações atuais: Yahoo Finance não é feed executável de corretora; volume spot Forex não é volume consolidado; sentimento VADER é lexical e não entende plenamente contexto/ironia; calendário/notícias exigem chave Finnhub; custos e spreads reais ainda não são modelados; paper trading fica na sessão e não é persistente.")
 except Exception as e:
-    st.error(f"Não foi possível carregar os dados: {e}")
-    st.info("Verifique sua conexão. A API pública da exchange pode sofrer indisponibilidade ou limitação temporária.")
+    st.error(f"Falha ao carregar dados: {e}")
+    st.info("Verifique a disponibilidade do provedor e tente novamente.")
 
 st.divider()
-st.warning(
-    "AVISO: protótipo experimental. As probabilidades são estimativas de um modelo treinado em uma amostra limitada, "
-    "não são probabilidades calibradas nem recomendações financeiras. O teste temporal apresentado é simplificado e "
-    "não inclui custos, slippage ou execução real. Não conecte carteiras nem chaves privadas."
-)
+st.warning("Uso experimental e educacional. Não é recomendação de investimento. Nenhuma ordem real é executada. Não armazene credenciais da corretora no código. Antes de qualquer uso com dinheiro real, exigir backtest walk-forward, spread/slippage/swaps, teste prolongado e validação independente.")
