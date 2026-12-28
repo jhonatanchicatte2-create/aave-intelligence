@@ -84,16 +84,20 @@ def process_paper_candle(trades, pair, candle):
                 trade["status"] = "EXPIRADA"
                 trade["motivo_saida"] = "Gatilho não acionado em 72 horas"
                 continue
+            close = float(candle["close"])
             buy = trade["lado"] == "COMPRA"
-            triggered = hi >= trade["gatilho"] if buy else lo <= trade["gatilho"]
+            # Confirm breakout at candle close; a wick/touch alone is not an entry.
+            triggered = close >= trade["gatilho"] if buy else close <= trade["gatilho"]
             if not triggered:
                 continue
-            entry = max(trade["gatilho"], op) if buy else min(trade["gatilho"], op)
+            entry = close
             trade["entrada"] = float(entry)
-            # Recalculate R against the simulated fill, including any opening gap.
             trade["risco_preco"] = abs(float(entry) - float(trade["stop"]))
             trade["abertura_utc"] = ts.isoformat()
             trade["status"] = "ABERTA"
+            # OHLC extremes happened before the closing fill; evaluate exits
+            # only from the next completed candle.
+            continue
 
         buy = trade["lado"] == "COMPRA"
         stop_hit = lo <= trade["stop"] if buy else hi >= trade["stop"]
