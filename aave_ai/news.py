@@ -10,7 +10,11 @@ def _token():
 def get_forex_news():
  token=_token()
  if not token: return pd.DataFrame(),"Configure FINNHUB_API_KEY nos Secrets para habilitar notícias."
- r=requests.get(BASE+"/news",params={"category":"forex","token":token},timeout=20); r.raise_for_status(); rows=[]
+ try:
+  r=requests.get(BASE+"/news",params={"category":"forex","token":token},timeout=20); r.raise_for_status()
+ except requests.RequestException as exc:
+  return pd.DataFrame(),"Falha ao consultar notícias Finnhub: "+str(exc)
+ rows=[]
  for x in r.json()[:100]:
   txt=(x.get("headline","")+" "+x.get("summary","")).strip()
   rows.append({"published":datetime.fromtimestamp(x.get("datetime",0),timezone.utc),"source":x.get("source",""),"headline":x.get("headline",""),"summary":x.get("summary",""),"sentiment":analyzer.polarity_scores(txt)["compound"],"url":x.get("url","")})
@@ -19,8 +23,12 @@ def get_economic_calendar():
  token=_token()
  if not token: return pd.DataFrame(),"Calendário exige FINNHUB_API_KEY."
  now=datetime.now(timezone.utc)
- r=requests.get(BASE+"/calendar/economic",params={"from":now.strftime("%Y-%m-%d"),"to":(now+timedelta(days=7)).strftime("%Y-%m-%d"),"token":token},timeout=20); r.raise_for_status()
- df=pd.DataFrame(r.json().get("economicCalendar",[]))
+ try:
+  r=requests.get(BASE+"/calendar/economic",params={"from":now.strftime("%Y-%m-%d"),"to":(now+timedelta(days=7)).strftime("%Y-%m-%d"),"token":token},timeout=20); r.raise_for_status()
+  payload=r.json()
+ except (requests.RequestException, ValueError) as exc:
+  return pd.DataFrame(),"Falha ao consultar calendário Finnhub: "+str(exc)
+ df=pd.DataFrame(payload.get("economicCalendar",[]))
  if not df.empty and "time" in df: df["time"]=pd.to_datetime(df.time,utc=True,errors="coerce")
  return df,"Calendário Finnhub; confira horários e revisões na fonte original."
 
