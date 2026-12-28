@@ -4,7 +4,7 @@ import pandas as pd
 import plotly.graph_objects as go
 from aave_ai.forex_data import get_forex_history,normalize_pair
 from aave_ai.forex_model import HORIZONS,train_predict,timeframe_trends,make_trade_plan
-from aave_ai.news import get_forex_news,get_economic_calendar
+from aave_ai.news import get_forex_news,get_economic_calendar,get_pair_event_risk
 st.set_page_config(page_title="AAVE Intelligence | Forex",page_icon="🧠",layout="wide")
 st.title("AAVE Intelligence | Forex")
 st.caption("Radar automático de pares, IA multimodelo, notícias, níveis condicionais e paper trading. Sem ordens reais.")
@@ -20,6 +20,12 @@ with st.sidebar:
  threshold=st.slider("Confiança mínima",.55,.85,.66,.01); refresh=st.button("Atualizar tudo",use_container_width=True)
  st.caption("Cotações indicativas: Yahoo Finance. Notícias/calendário: Finnhub com chave opcional.")
  st.caption("Configure FINNHUB_API_KEY em Streamlit Secrets.")
+ st.subheader("Custos estimados (paper)")
+ spread_cost=st.number_input("Spread (pips)",0.0,10.0,1.5,.1)
+ slippage_cost=st.number_input("Slippage por lado (pips)",0.0,5.0,.2,.1)
+ commission_cost=st.number_input("Comissão ida e volta (pips)",0.0,10.0,0.0,.1)
+ swap_cost=st.number_input("Swap estimado (pips/dia)",0.0,10.0,0.0,.1)
+ cost_config={"spread_pips":spread_cost,"slippage_pips_per_side":slippage_cost,"commission_pips":commission_cost,"swap_pips_per_day":swap_cost}
 @st.cache_data(ttl=300,show_spinner=False)
 def market(p,per):
  frame = get_forex_history(p,period=per,interval="1h")
@@ -31,6 +37,7 @@ def news(): return get_forex_news()
 @st.cache_data(ttl=1800,show_spinner=False)
 def calendar(): return get_economic_calendar()
 if refresh: market.clear(); news.clear(); calendar.clear()
+cal_df, cal_note = calendar()
 if "paper_book" not in st.session_state: st.session_state.paper_book=load_paper_book()
 if "paper_seen" not in st.session_state: st.session_state.paper_seen={}
 tabs=st.tabs(["Radar de oportunidades","Análise detalhada","Notícias e eventos","Paper trading"])
@@ -42,6 +49,9 @@ with tabs[0]:
    rp=market(p,period)
    if len(rp)<300: raise ValueError("Histórico insuficiente")
    pred=train_predict(rp,24); plan=make_trade_plan(rp,pred,threshold); trends=timeframe_trends(rp)
+   event_risk=get_pair_event_risk(cal_df,p)
+   if not event_risk.empty:
+    plan={"action":"AGUARDAR","state":"BLOQUEADO por evento econômico de alto impacto","reason":"Evento de alto impacto próximo para "+", ".join(event_risk.currency.astype(str).unique())}
    side = "ALTA" if pred["prob_up"] > pred["prob_down"] else "BAIXA"
    aligned = sum(v == side for v in trends.values())
    score=round(max(pred["prob_up"],pred["prob_down"])*55+pred["metrics"]["balanced_accuracy"]*25+aligned*5,1)
@@ -63,6 +73,10 @@ with tabs[1]:
   raw=market(pair,period); last=raw.iloc[-1]
   a,b,c,d=st.columns(4); a.metric(pair,f"{last.close:.5f}"); b.metric("Variação 24h",f"{(last.close/raw.close.iloc[-25]-1)*100:+.2f}%"); c.metric("Candles",len(raw)); d.metric("Último candle",last.time.strftime("%d/%m %H:%M UTC"))
   fig=go.Figure(go.Candlestick(x=raw.time,open=raw.open,high=raw.high,low=raw.low,close=raw.close,name=pair)); fig.update_layout(height=400,xaxis_rangeslider_visible=False,template="plotly_dark"); st.plotly_chart(fig,use_container_width=True)
+  pair_events=get_pair_event_risk(cal_df,pair)
+  if not pair_events.empty:
+   st.error("RISCO DE EVENTO: sinal bloqueado para este par. Eventos de alto impacto próximos:")
+   st.dataframe(pair_events,use_container_width=True,hide_index=True)
   trends=timeframe_trends(raw); cols=st.columns(4)
   for col,(tf,v) in zip(cols,trends.items()): col.metric(tf,v)
   results={}; cols=st.columns(4)
@@ -71,7 +85,9 @@ with tabs[1]:
     r=train_predict(raw,h); results[label]=r; col.metric("Prob. alta "+label,f"{r['prob_up']:.1%}"); col.metric("Prob. baixa",f"{r['prob_down']:.1%}"); col.caption(f"Balanced acc. {r['metrics']['balanced_accuracy']:.1%} | Brier {r['metrics']['brier']:.3f}")
    except Exception as e: col.warning(label+": "+str(e))
   if "24h" in results:
-   plan=make_trade_plan(raw,results["24h"],threshold); st.subheader("Plano condicional")
+   plan=make_trade_plan(raw,results["24h"],threshold)
+   if not pair_events.empty: plan={"action":"AGUARDAR","reason":"Bloqueado por evento econômico de alto impacto."}
+   st.subheader("Plano condicional")
    if plan["action"] in ["COMPRA","VENDA"]:
     st.write(plan["action"]+" — "+plan["state"]); st.write(f"Entrada: {plan['entry']:.5f} | Stop: {plan['stop']:.5f} | Alvo 1: {plan['target1']:.5f} | Alvo 2: {plan['target2']:.5f}"); st.caption(plan["reason"])
    else: st.info("AGUARDAR: "+plan["reason"])
@@ -103,8 +119,9 @@ with tabs[3]:
    plan=make_trade_plan(rp,pred,threshold)
    candle=rp.iloc[-1].time.isoformat()
    opened=any((t.get("par")==p and t.get("status") in ["PENDENTE","ABERTA"]) or (t.get("par")==p and t.get("sinal_utc")==candle) for t in st.session_state.paper_book)
-   if enabled and plan["action"] in ["COMPRA","VENDA"] and plan.get("state","").startswith("AGUARDAR") and not opened and st.session_state.paper_seen.get(p)!=candle:
-    st.session_state.paper_book.insert(0,create_paper_trade(p,plan,candle))
+   event_risk=get_pair_event_risk(cal_df,p)
+   if enabled and event_risk.empty and plan["action"] in ["COMPRA","VENDA"] and plan.get("state","").startswith("AGUARDAR") and not opened and st.session_state.paper_seen.get(p)!=candle:
+    st.session_state.paper_book.insert(0,create_paper_trade(p,plan,candle,cost_config))
     st.session_state.paper_seen[p]=candle
   except Exception as e:
    st.caption(f"{p}: simulação não atualizada ({e})")
@@ -116,7 +133,9 @@ with tabs[3]:
   a,b,c=st.columns(3)
   a.metric("Operações abertas/pendentes",open_count)
   b.metric("Encerradas",len(closed))
-  c.metric("Resultado acumulado (R)",f"{closed.resultado_R.sum():+.2f} R" if len(closed) else "0,00 R")
+  c.metric("Resultado líquido acumulado (R)",f"{closed.resultado_R.sum():+.2f} R" if len(closed) else "0,00 R")
+  if len(closed):
+   st.caption(f"Resultado bruto: {closed.resultado_bruto_R.sum():+.2f} R | Custos estimados: {closed.custos_R.sum():.2f} R | Premissas configuradas na barra lateral.")
   st.dataframe(book,use_container_width=True,hide_index=True)
   st.download_button("Exportar CSV",book.to_csv(index=False).encode(),"forex_paper_book.csv","text/csv")
  else: st.info("Nenhuma operação simulada. O sistema não força entradas.")
