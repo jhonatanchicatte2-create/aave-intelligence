@@ -87,7 +87,8 @@ def process_paper_candle(trades, pair, candle):
     for trade in trades:
         if trade.get("par") != pair or trade.get("status") not in {"PENDENTE", "ABERTA"}:
             continue
-        if trade.get("ultimo_candle_processado") == ts.isoformat():
+        last_processed = trade.get("ultimo_candle_processado")
+        if last_processed and ts <= pd.Timestamp(last_processed):
             continue
         trade["ultimo_candle_processado"] = ts.isoformat()
 
