@@ -1,4 +1,5 @@
 import streamlit as st
+from aave_ai.paper import load_paper_book, save_paper_book, create_paper_trade, process_paper_candle
 import pandas as pd
 import plotly.graph_objects as go
 from aave_ai.forex_data import get_forex_history,normalize_pair
@@ -20,13 +21,17 @@ with st.sidebar:
  st.caption("Cotações indicativas: Yahoo Finance. Notícias/calendário: Finnhub com chave opcional.")
  st.caption("Configure FINNHUB_API_KEY em Streamlit Secrets.")
 @st.cache_data(ttl=300,show_spinner=False)
-def market(p,per): return get_forex_history(p,period=per,interval="1h")
+def market(p,per):
+ frame = get_forex_history(p,period=per,interval="1h")
+ # Yahoo's current hourly candle may still be forming; exclude it from signals.
+ now = pd.Timestamp.now(tz="UTC")
+ return frame.loc[frame["time"] + pd.Timedelta(hours=1) <= now].reset_index(drop=True)
 @st.cache_data(ttl=900,show_spinner=False)
 def news(): return get_forex_news()
 @st.cache_data(ttl=1800,show_spinner=False)
 def calendar(): return get_economic_calendar()
 if refresh: market.clear(); news.clear(); calendar.clear()
-if "paper_book" not in st.session_state: st.session_state.paper_book=[]
+if "paper_book" not in st.session_state: st.session_state.paper_book=load_paper_book()
 if "paper_seen" not in st.session_state: st.session_state.paper_seen={}
 tabs=st.tabs(["Radar de oportunidades","Análise detalhada","Notícias e eventos","Paper trading"])
 with tabs[0]:
@@ -37,7 +42,9 @@ with tabs[0]:
    rp=market(p,period)
    if len(rp)<300: raise ValueError("Histórico insuficiente")
    pred=train_predict(rp,24); plan=make_trade_plan(rp,pred,threshold); trends=timeframe_trends(rp)
-   score=round(max(pred["prob_up"],pred["prob_down"])*55+pred["metrics"]["balanced_accuracy"]*25+sum(v in ["ALTA","BAIXA"] for v in trends.values())*5,1)
+   side = "ALTA" if pred["prob_up"] > pred["prob_down"] else "BAIXA"
+   aligned = sum(v == side for v in trends.values())
+   score=round(max(pred["prob_up"],pred["prob_down"])*55+pred["metrics"]["balanced_accuracy"]*25+aligned*5,1)
    ranked.append({"Par":p,"Direção":plan["action"],"Probabilidade":round(plan.get("probability",max(pred["prob_up"],pred["prob_down"]))*100,1),"Score":score,"Validação":round(pred["metrics"]["balanced_accuracy"]*100,1),"Estado":plan.get("state",plan.get("reason","")),"plano":plan})
   except Exception as e: ranked.append({"Par":p,"Direção":"N/D","Probabilidade":0,"Score":0,"Validação":0,"Estado":str(e),"plano":None})
   bar.progress((i+1)/len(pairs))
@@ -80,17 +87,43 @@ with tabs[2]:
   else: st.dataframe(cal,use_container_width=True,hide_index=True)
  except Exception as e: st.warning(str(e))
 with tabs[3]:
- st.subheader("Livro de operações simuladas"); enabled=st.toggle("Ativar novas posições paper",True)
+ st.subheader("Livro de operações simuladas")
+ st.caption("Simulação educativa. Não envia ordens e não representa execução real.")
+ enabled=st.toggle("Permitir novos sinais paper",True)
  for p in pairs:
   try:
-   rp=market(p,period); pred=train_predict(rp,24); plan=make_trade_plan(rp,pred,threshold); candle=rp.iloc[-1].time.isoformat()
-   opened=any(t["pair"]==p and t["status"]=="PENDENTE" for t in st.session_state.paper_book)
+   rp=market(p,period)
+   if len(rp)<300: continue
+   # Advance all existing positions with newly completed candles, exactly once.
+   active=[t for t in st.session_state.paper_book if t.get("par")==p and t.get("status") in ["PENDENTE","ABERTA"]]
+   if active:
+    for _, candle_row in rp.tail(100).iterrows():
+     process_paper_candle(st.session_state.paper_book,p,candle_row)
+   pred=train_predict(rp,24)
+   plan=make_trade_plan(rp,pred,threshold)
+   candle=rp.iloc[-1].time.isoformat()
+   opened=any(t.get("par")==p and t.get("status") in ["PENDENTE","ABERTA"] for t in st.session_state.paper_book)
    if enabled and plan["action"] in ["COMPRA","VENDA"] and plan.get("state","").startswith("AGUARDAR") and not opened and st.session_state.paper_seen.get(p)!=candle:
-    st.session_state.paper_book.insert(0,{"par":p,"lado":plan["action"],"entrada_gatilho":plan["entry"],"stop":plan["stop"],"alvo1":plan["target1"],"alvo2":plan["target2"],"probabilidade":plan["probability"],"abertura_utc":candle,"status":"PENDENTE"}); st.session_state.paper_seen[p]=candle
-  except Exception: pass
+    st.session_state.paper_book.insert(0,create_paper_trade(p,plan,candle))
+    st.session_state.paper_seen[p]=candle
+  except Exception as e:
+   st.caption(f"{p}: simulação não atualizada ({e})")
+ save_paper_book(st.session_state.paper_book)
  if st.session_state.paper_book:
-  st.dataframe(pd.DataFrame(st.session_state.paper_book),use_container_width=True,hide_index=True); st.download_button("Exportar CSV",pd.DataFrame(st.session_state.paper_book).to_csv(index=False).encode(),"forex_paper_book.csv","text/csv")
+  book=pd.DataFrame(st.session_state.paper_book)
+  open_count=int(book.status.isin(["PENDENTE","ABERTA"]).sum())
+  closed=book[book.status=="ENCERRADA"]
+  a,b,c=st.columns(3)
+  a.metric("Operações abertas/pendentes",open_count)
+  b.metric("Encerradas",len(closed))
+  c.metric("Resultado acumulado (R)",f"{closed.resultado_R.sum():+.2f} R" if len(closed) else "0,00 R")
+  st.dataframe(book,use_container_width=True,hide_index=True)
+  st.download_button("Exportar CSV",book.to_csv(index=False).encode(),"forex_paper_book.csv","text/csv")
  else: st.info("Nenhuma operação simulada. O sistema não força entradas.")
- if st.button("Limpar livro paper"): st.session_state.paper_book=[]; st.session_state.paper_seen={}; st.rerun()
+ if st.button("Limpar livro paper"):
+  st.session_state.paper_book=[]
+  st.session_state.paper_seen={}
+  save_paper_book([])
+  st.rerun()
 st.divider()
 st.warning("Protótipo experimental. Cotações podem atrasar e diferir da corretora; Forex é OTC e não possui volume consolidado. Níveis são cenários condicionais, não ordens. Faltam spread, comissões, swaps, slippage, persistência durável e bloqueio de notícias por moeda. Nunca habilitar ordens reais nesta fase.")
