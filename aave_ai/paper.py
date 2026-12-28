@@ -1,26 +1,53 @@
+import json
+import os
+import sqlite3
+from pathlib import Path
+
 import pandas as pd
+
+
+def _db_path():
+    return Path(os.environ.get("AAVE_PAPER_DB", "data/paper_trading.db"))
+
+
+def load_paper_book():
+    path = _db_path()
+    if not path.exists():
+        return []
+    try:
+        with sqlite3.connect(path) as conn:
+            row = conn.execute("SELECT payload FROM paper_book WHERE id=1").fetchone()
+        return json.loads(row[0]) if row else []
+    except (sqlite3.Error, ValueError, TypeError):
+        return []
+
+
+def save_paper_book(trades):
+    path = _db_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(trades, ensure_ascii=False, allow_nan=False)
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS paper_book (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL)")
+        conn.execute(
+            "INSERT INTO paper_book(id,payload) VALUES(1,?) "
+            "ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",
+            (payload,),
+        )
 
 
 def create_paper_trade(pair, plan, candle_time):
     """Create a simulated pending trade; never sends a real order."""
     return {
-        "par": pair,
-        "lado": plan["action"],
-        "gatilho": float(plan["entry"]),
-        "entrada": None,
-        "stop": float(plan["stop"]),
-        "alvo1": float(plan["target1"]),
+        "par": pair, "lado": plan["action"],
+        "gatilho": float(plan["entry"]), "entrada": None,
+        "stop": float(plan["stop"]), "alvo1": float(plan["target1"]),
         "alvo2": float(plan["target2"]),
         "risco_preco": abs(float(plan["entry"]) - float(plan["stop"])),
         "probabilidade": float(plan["probability"]),
         "sinal_utc": pd.Timestamp(candle_time).isoformat(),
-        "abertura_utc": None,
-        "fechamento_utc": None,
-        "saida": None,
-        "resultado_R": None,
-        "status": "PENDENTE",
-        "ultimo_candle_processado": None,
-        "motivo_saida": None,
+        "abertura_utc": None, "fechamento_utc": None, "saida": None,
+        "resultado_R": None, "status": "PENDENTE",
+        "ultimo_candle_processado": None, "motivo_saida": None,
     }
 
 
@@ -37,11 +64,7 @@ def _close_trade(trade, price, candle_time, reason):
 
 
 def process_paper_candle(trades, pair, candle):
-    """Advance pending/open simulations using one completed OHLC candle.
-
-    If stop and target are both touched in the same candle, stop wins
-    (conservative assumption because intrabar price order is unknown).
-    """
+    """Process one completed OHLC candle. Ambiguous stop/target bars hit stop first."""
     ts = pd.Timestamp(candle["time"])
     op, hi, lo = (float(candle[k]) for k in ("open", "high", "low"))
 
@@ -50,7 +73,6 @@ def process_paper_candle(trades, pair, candle):
             continue
         if trade.get("ultimo_candle_processado") == ts.isoformat():
             continue
-
         trade["ultimo_candle_processado"] = ts.isoformat()
 
         if trade["status"] == "PENDENTE":
@@ -59,13 +81,10 @@ def process_paper_candle(trades, pair, candle):
                 trade["status"] = "EXPIRADA"
                 trade["motivo_saida"] = "Gatilho não acionado em 72 horas"
                 continue
-
             buy = trade["lado"] == "COMPRA"
             triggered = hi >= trade["gatilho"] if buy else lo <= trade["gatilho"]
             if not triggered:
                 continue
-
-            # Conservative gap handling: do not assume a better fill than the open.
             entry = max(trade["gatilho"], op) if buy else min(trade["gatilho"], op)
             trade["entrada"] = float(entry)
             trade["abertura_utc"] = ts.isoformat()
@@ -75,11 +94,9 @@ def process_paper_candle(trades, pair, candle):
         stop_hit = lo <= trade["stop"] if buy else hi >= trade["stop"]
         target2_hit = hi >= trade["alvo2"] if buy else lo <= trade["alvo2"]
         target1_hit = hi >= trade["alvo1"] if buy else lo <= trade["alvo1"]
-
-        # Same-candle ambiguity is resolved against the strategy.
         if stop_hit:
-            stop_fill = min(op, trade["stop"]) if buy else max(op, trade["stop"])
-            _close_trade(trade, stop_fill, ts, "STOP")
+            fill = min(op, trade["stop"]) if buy else max(op, trade["stop"])
+            _close_trade(trade, fill, ts, "STOP")
         elif target2_hit:
             _close_trade(trade, trade["alvo2"], ts, "ALVO 2 (3R)")
         elif target1_hit:
