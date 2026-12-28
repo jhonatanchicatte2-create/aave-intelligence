@@ -172,7 +172,7 @@ with tabs[4]:
    st.success(f"Avaliação concluída: {wf['folds']} janelas, {wf['trades']} sinais.")
    x1,x2,x3,x4=st.columns(4)
    x1.metric("Cobertura",f"{wf['coverage']:.1%}")
-   x2.metric("Acerto líquido",f"{wf['hit_rate']:.1%}" if wf["hit_rate"] is not None else "N/D")
+   x2.metric("Trades positivos líquidos",f"{wf['hit_rate']:.1%}" if wf["hit_rate"] is not None else "N/D")
    x3.metric("Média líquida",f"{wf['avg_net_R']:+.3f} R" if wf["avg_net_R"] is not None else "N/D")
    x4.metric("Resultado líquido",f"{wf['total_net_R']:+.2f} R")
    y1,y2,y3=st.columns(3)
