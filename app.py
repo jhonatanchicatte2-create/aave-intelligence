@@ -4,6 +4,7 @@ import pandas as pd
 import plotly.graph_objects as go
 from aave_ai.forex_data import get_forex_history,normalize_pair
 from aave_ai.forex_model import HORIZONS,train_predict,timeframe_trends,make_trade_plan
+from aave_ai.backtest import walk_forward_diagnostic
 from aave_ai.news import get_forex_news,get_economic_calendar,get_pair_event_risk
 st.set_page_config(page_title="AAVE Intelligence | Forex",page_icon="🧠",layout="wide")
 st.title("AAVE Intelligence | Forex")
@@ -44,7 +45,7 @@ except Exception as exc:
 calendar_ok = str(cal_note).startswith("Calendário Finnhub")
 if "paper_book" not in st.session_state: st.session_state.paper_book=load_paper_book()
 if "paper_seen" not in st.session_state: st.session_state.paper_seen={}
-tabs=st.tabs(["Radar de oportunidades","Análise detalhada","Notícias e eventos","Paper trading"])
+tabs=st.tabs(["Radar de oportunidades","Análise detalhada","Notícias e eventos","Paper trading","Walk-forward"])
 with tabs[0]:
  st.subheader("Ranking automático dos pares")
  ranked=[]; bar=st.progress(0)
@@ -156,3 +157,29 @@ with tabs[3]:
   st.rerun()
 st.divider()
 st.warning("Protótipo experimental. Cotações podem atrasar e diferir da corretora; Forex é OTC e não possui volume consolidado. Níveis são cenários condicionais, não ordens. A validação aplica purge temporal, mas ainda não substitui walk-forward e backtest com spread, comissão, swap e slippage. SQLite persiste no disco local; hospedagens com disco efêmero podem perder o histórico. Notícias ainda não bloqueiam automaticamente sinais por moeda. Nunca habilitar ordens reais nesta fase.")
+
+
+with tabs[4]:
+ st.subheader("Diagnóstico walk-forward fora da amostra")
+ st.caption("O modelo é refeito em janelas cronológicas. Cada previsão usa apenas rótulos já conhecidos naquele momento.")
+ st.warning("Este diagnóstico mede direção após o horizonte e desconta custos estimados. Não simula o gatilho de rompimento, stop, alvos ou execução intrabar; portanto, não é o backtest final da estratégia.")
+ wf_horizon=st.selectbox("Horizonte de avaliação",list(HORIZONS.keys()),index=1)
+ if st.button("Executar walk-forward",key="run_walk_forward"):
+  try:
+   with st.spinner("Treinando modelos em janelas históricas. Isso pode levar alguns minutos..."):
+    wf_raw=market(pair,period)
+    wf=walk_forward_diagnostic(wf_raw,pair,HORIZONS[wf_horizon],threshold,cost_config)
+   st.success(f"Avaliação concluída: {wf['folds']} janelas, {wf['trades']} sinais.")
+   x1,x2,x3,x4=st.columns(4)
+   x1.metric("Cobertura",f"{wf['coverage']:.1%}")
+   x2.metric("Acerto líquido",f"{wf['hit_rate']:.1%}" if wf["hit_rate"] is not None else "N/D")
+   x3.metric("Média líquida",f"{wf['avg_net_R']:+.3f} R" if wf["avg_net_R"] is not None else "N/D")
+   x4.metric("Resultado líquido",f"{wf['total_net_R']:+.2f} R")
+   y1,y2,y3=st.columns(3)
+   y1.metric("Profit factor",f"{wf['profit_factor']:.2f}" if wf["profit_factor"] is not None else "N/D")
+   y2.metric("Drawdown máximo",f"{wf['max_drawdown_R']:.2f} R")
+   y3.metric("Brier",f"{wf['brier']:.3f}")
+   st.caption(wf["note"])
+   st.dataframe(wf["details"],use_container_width=True,hide_index=True)
+  except Exception as e:
+   st.error("Walk-forward não concluído: "+str(e))
